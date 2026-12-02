@@ -1,1 +1,1 @@
-{"version": "1.6.0", "notes": "Built-in downloader: works without Trimm (sets up yt-dlp + ffmpeg on first use)"}
+{"version": "1.7.0", "notes": "External guests + additional tags on the push card; Shorts no longer guess tags"}

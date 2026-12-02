@@ -94,6 +94,7 @@ a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .chip{border:1px solid var(--rule);background:var(--well);border-radius:999px;padding:3px 10px;font-size:12.5px;cursor:pointer}
 .chip[aria-pressed="true"]{background:var(--gold);border-color:var(--gold);color:var(--gold-ink);font-weight:600}
 .chips .more{border-style:dashed;color:var(--dim)}
+.val .hint{font-size:11.5px;color:var(--dim);margin-top:4px}
 
 .source{padding:14px 16px;display:flex;flex-direction:column;gap:12px}
 .source h3{margin:0;font-size:17px;line-height:1.3;text-wrap:balance}
@@ -226,6 +227,8 @@ const DEFAULT_LISTS = {
 };
 const LIST_LABELS = {sponsor:'Sponsor',mlbFootage:'MLB Footage?',topTags:'Top Tags',videoType:'Video Type',sport:'Sport & League',channel:'Channel',owningCreator:'Owning Creator',guestCreator:'Guest Creator',contentTag:'Content Tag'};
 let LISTS = structuredClone(DEFAULT_LISTS);
+LISTS.yesNo = ['No','Yes'];
+LISTS.guestName = [];
 
 // Field order mirrors the Iconik metadata panel.
 const FIELDS = [
@@ -235,7 +238,7 @@ const FIELDS = [
   {k:'episodeId',  name:'Episode ID', req:true, mono:true},
   {k:'sponsor',    name:'Sponsor', req:true, list:'sponsor', pickMany:true},
   {k:'mlbFootage', name:'MLB Footage?', req:true, list:'mlbFootage'},
-  {k:'topTags',    name:'Top Tags', req:true, list:'topTags', multi:true},
+  {k:'topTags',    name:'Top Tags', req:true, list:'topTags', pickMany:true, free:true, noun:'tag'},
   {k:'oneSentence',name:'One Sentence Description', req:true, long:true},
   {k:'channel',    name:'Channel', list:'channel'},
   {k:'series',     name:'Series', list:'series'},
@@ -244,6 +247,8 @@ const FIELDS = [
   {k:'sport',      name:'Sport & League', list:'sport'},
   {k:'owningCreator', name:'Owning Creator', req:true, list:'owningCreator', pickMany:true},
   {k:'guestCreator',  name:'Guest Creator', req:true, list:'guestCreator', pickMany:true},
+  {k:'externalGuest', name:'External Guest?', list:'yesNo'},
+  {k:'guestName',  name:'External Guest Name', list:'guestName', pickMany:true, free:true, noun:'guest', hint:'Anyone who isn’t a JM host or Guest Creator'},
   {k:'producer',   name:'Producer', list:'producer'},
   {k:'editor',     name:'Editor', list:'editor', pickMany:true},
   {k:'contentTag', name:'Content Tag', req:true, list:'contentTag'},
@@ -267,7 +272,7 @@ const SOCIAL_HEAD = `<div class="sep"><span>Social Links</span></div>
   <div class="socialPaste"><textarea id="socialPaste" rows="2" spellcheck="false" placeholder="Paste post links here, any order, all at once. They sort into the right boxes below."></textarea></div>`;
 const SRC_TEXT = {learn:'Learned from past uploads', iconik:'Channel default · from Iconik', yt:'From YouTube', link:'From the link', ai:'AI pick · check it', guess:'Best guess · check it', you:'Edited', none:''};
 
-let state = {values:{}, src:{}, video:null, showAllTags:false};
+let state = {values:{}, src:{}, video:null, tagPool:[]};
 const $ = (s, el=document) => el.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const setStatus = (msg, err=false) => { const s=$('#status'); s.textContent=msg; s.className='status'+(err?' err':''); };
@@ -477,9 +482,12 @@ async function applyLearned(v){
   }catch{ return; }
   if (state.video !== v) return;
   state.learnNote = {};
+  state.tagPool = d.tagPool || [];
+  const isShort = /short/i.test(state.values.videoType || '');
   const like = d.like && d.like.length ? ` like “${d.like.slice(0,2).join(' ')}”` : '';
   for (const [ik, pick] of Object.entries(d.picks)){
     const k = LEARN_MAP[ik]; if (!k) continue;
+    if (k === 'topTags' && isShort) continue;        // Shorts' tags vary video to video: picked by hand
     // Never over what someone typed, what YouTube settled, or names the blurb actually mentions.
     if (state.src[k] === 'you' || state.src[k] === 'yt') continue;
     const vals = [...new Set(pick.values.map(x => pageLabel(k, x)).filter(Boolean))];
@@ -529,19 +537,20 @@ async function generate(){
     setStatus('YouTube didn’t return that video. Hit Generate again. Scheduled and private videos work once the show’s YouTube channel is connected (a channel manager opens jomboy-yt.jomboymedia.workers.dev/yt/connect once).', true);
     $('#go').disabled = false; return;
   }
-  state.video = v; state.showAllTags = false;
+  state.video = v; state.tagPool = [];
   state.thumb = v.thumbnail ? {kind:'youtube', url:v.thumbnail} : null; renderThumb();
   const {g, s} = ruleGuesses(v);
   state.values = {
     title: v.title, published: fmtPublished(v.publishDate), link: `https://www.youtube.com/watch?v=${id}`,
     episodeId: id, episodeNum: episodeNumber(v.title), ...g,
     ytShorts: v.short ? `https://youtube.com/shorts/${id}` : '',   // a Short is its own Shorts link
+    guestName: [], externalGuest: 'No',
   };
   state.src = {title:'yt', published:'yt', link:'link', episodeId:'link', episodeNum: state.values.episodeNum ? 'yt':'none', ytShorts: v.short ? 'link' : 'none', ...s};
   $('#asset').value = ''; renderFields(); renderSource(); syncPushBtn(); $('#picks').innerHTML = '';
   // Check Iconik for the channel's usual owners; only replaces the default if nobody has edited it yet.
   loadMonday(v);
-  applyLearned(v);
+  state.learning = applyLearned(v);
   findIconik(v);
   setStatus('YouTube fields are in. Asking AI for the description and tags…');
 
@@ -583,16 +592,11 @@ function renderFields(){
     const src = state.src[f.k] || 'none';
     let ctrl;
     if (f.pickMany){
-      const opts = LISTS[f.list] || [], sel = Array.isArray(v) ? v : (v ? [v] : []);
+      const opts = optionsFor(f.k), sel = Array.isArray(v) ? v : (v ? [v] : []);
+      const ph = f.free ? `+ Type ${f.noun === 'guest' ? 'a name' : 'a tag'}, press Enter`
+                        : `+ Add a ${esc(f.name.toLowerCase())} (type to search ${opts.length})`;
       ctrl = `<div class="chips">${sel.map(o=>`<button type="button" class="chip" aria-pressed="true" data-remove="${esc(o)}" data-field="${f.k}" title="Remove ${esc(o)}">${esc(o)} ×</button>`).join('')}</div>
-        <input id="f-${f.k}" data-add="${f.k}" list="dl-${f.k}" placeholder="+ Add a ${esc(f.name.toLowerCase())} (type to search ${opts.length})" spellcheck="false" autocomplete="off" style="margin-top:6px"><datalist id="dl-${f.k}">${opts.filter(o=>!sel.includes(o)).map(o=>`<option value="${esc(o)}">`).join('')}</datalist>`;
-    } else if (f.multi){
-      const opts = LISTS[f.list] || [];
-      const sel = new Set(v || []);
-      const extra = [...sel].filter(o => !opts.includes(o));      // learned tags Iconik has but the list doesn't
-      const shown = [...(state.showAllTags ? opts : opts.filter(o => sel.has(o))), ...extra];
-      ctrl = `<div class="chips" data-k="${f.k}">${shown.map(o=>`<button type="button" class="chip" aria-pressed="${sel.has(o)}" data-tag="${esc(o)}">${esc(o)}</button>`).join('')}
-        <button type="button" class="chip more" data-more="1">${state.showAllTags ? 'Hide unpicked' : (sel.size ? '+ Pick more' : 'Pick tags')}</button></div>`;
+        <input id="f-${f.k}" data-add="${f.k}" ${f.free ? 'data-free="1"' : ''} list="dl-${f.k}" placeholder="${esc(ph)}" spellcheck="false" autocomplete="off" style="margin-top:6px"><datalist id="dl-${f.k}">${opts.filter(o=>!sel.includes(o)).map(o=>`<option value="${esc(o)}">`).join('')}</datalist>${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ''}`;
     } else if (f.list && (LISTS[f.list]||[]).length > 12){
       const opts = LISTS[f.list];
       ctrl = `<input id="f-${f.k}" data-k="${f.k}" list="dl-${f.k}" value="${esc(v)}" placeholder="Type to search ${opts.length} options" spellcheck="false" autocomplete="off"><datalist id="dl-${f.k}">${opts.map(o=>`<option value="${esc(o)}">`).join('')}</datalist>`;
@@ -634,21 +638,54 @@ async function copyText(text, btn){
   if (btn){ const o = btn.textContent; btn.textContent = 'Copied'; btn.classList.add('done'); setTimeout(()=>{btn.textContent=o; btn.classList.remove('done');}, 1200); }
 }
 
+// Type-ahead options: Top Tags also offers every tag this channel has used in Iconik.
+function optionsFor(k){
+  const base = LISTS[FIELDS.find(f => f.k === k)?.list] || [];
+  if (k !== 'topTags') return base;
+  const seen = new Set(), out = [];
+  for (const t of [...base, ...state.tagPool]) { const low = t.toLowerCase(); if (!seen.has(low)) { seen.add(low); out.push(t); } }
+  return out;
+}
+// Free-entry fields (Top Tags, External Guest Name): whatever was typed, split on commas, using a known spelling when there is one.
+function addTyped(k, text){
+  const opts = optionsFor(k);
+  const typed = String(text || '').split(/[,;\n]/).map(t => t.trim().replace(/\s+/g, ' ')).filter(Boolean)
+    .map(t => opts.find(o => o.toLowerCase() === t.toLowerCase()) || t);
+  if (!typed.length) return false;
+  const cur = state.values[k] || [];
+  setPicks(k, [...cur, ...typed.filter(t => !cur.some(c => c.toLowerCase() === t.toLowerCase()))]);
+  return true;
+}
+
 // Edits
 function setPicks(k, list){
   // Picking a real sponsor clears "NOT APPLICABLE"; removing the last one puts it back.
   let next = list.filter(Boolean);
   if (next.some(o => !NONE_RE.test(o))) next = next.filter(o => !NONE_RE.test(o));
   if (!next.length){ const n = findOpt(k, NONE_RE); if (n) next = [n]; }
-  state.values[k] = [...new Set(next)]; state.src[k] = 'you'; renderFields();
+  state.values[k] = [...new Set(next)]; state.src[k] = 'you';
+  if (k === 'guestName'){ state.values.externalGuest = state.values.guestName.length ? 'Yes' : 'No'; state.src.externalGuest = 'you'; }
+  renderFields();
   const box = $('#f-'+k); if (box) box.focus();
 }
 $('#fields').addEventListener('input', e => {
   const add = e.target.dataset.add;
+  if (add && e.target.dataset.free) return;      // free entry adds on Enter / pick / leaving the box
   if (add){ const opt = (LISTS[add]||[]).find(o => o.toLowerCase() === e.target.value.trim().toLowerCase()); if (opt) setPicks(add, [...(state.values[add]||[]), opt]); return; }
   const k = e.target.dataset.k; if (!k) return;
   state.values[k] = e.target.value; state.src[k] = 'you';
   const s = e.target.closest('.field').querySelector('.src'); if (s){ s.className='src you'; s.textContent=SRC_TEXT.you; }
+});
+$('#fields').addEventListener('keydown', e => {
+  const k = e.target.dataset.add;
+  if (!k || !e.target.dataset.free) return;
+  if (e.key === 'Enter' || e.key === ','){ e.preventDefault(); addTyped(k, e.target.value); }
+  else if (e.key === 'Backspace' && !e.target.value && (state.values[k]||[]).length){ setPicks(k, state.values[k].slice(0, -1)); }
+});
+// Picking a datalist suggestion, or clicking away with something typed.
+$('#fields').addEventListener('change', e => {
+  const k = e.target.dataset.add;
+  if (k && e.target.dataset.free && e.target.value.trim()) addTyped(k, e.target.value);
 });
 $('#fields').addEventListener('click', e => {
   const c = e.target.closest('[data-copy]');
@@ -656,11 +693,6 @@ $('#fields').addEventListener('click', e => {
   const chip = e.target.closest('.chip');
   if (!chip) return;
   if (chip.dataset.remove){ const k = chip.dataset.field; setPicks(k, (state.values[k]||[]).filter(o => o !== chip.dataset.remove)); return; }
-  if (chip.dataset.more){ state.showAllTags = !state.showAllTags; renderFields(); return; }
-  const cur = new Set(state.values.topTags || []);
-  cur.has(chip.dataset.tag) ? cur.delete(chip.dataset.tag) : cur.add(chip.dataset.tag);
-  state.values.topTags = LISTS.topTags.filter(t => cur.has(t)); state.src.topTags = 'you';
-  renderFields();
 });
 $('#copyAll').addEventListener('click', e => copyText(FIELDS.map(f => `${f.name}: ${valueText(f.k)}`).join('\n'), e.target));
 $('#pasteForm').addEventListener('submit', e => { e.preventDefault(); generate(); });
@@ -672,7 +704,7 @@ const IK_OPTS = {};
 async function loadIconikOptions(){
   try{
     const d = await (await fetch(`${YT_API}/iconik/check`)).json();
-    for (const [k, label] of [['series','Series'],['producer','Producer'],['editor','Editor']]){
+    for (const [k, label] of [['series','Series'],['producer','Producer'],['editor','Editor'],['guestName','External Guest Name']]){
       const f = (d.allFields||[]).find(x => x.label === label);
       if (!f || !f.options) continue;
       IK_OPTS[k] = f.options;
@@ -926,6 +958,7 @@ const listsLoaded = loadLists();
 // Deep link (used by the Stream Deck "PUSH TO ICONIK" button):
 //   ?yt=<YouTube link>&asset=<Iconik asset link>&auto=1  → fills the link, runs Generate, then Push to Iconik.
 //   &me=<name>&role=editor|producer (Push to Iconik Mac app) → sets that field to the person who pushed.
+//   &guests=<a, b>&tags=<x, y> (Push to Iconik Mac app) → external guest names, and tags added to Top Tags.
 // Without auto=1 it stops after Generate so you can check the picks. The params are cleared so a reload won't push twice.
 (async function deepLink(){
   const q = new URLSearchParams(location.search), yt = q.get('yt');
@@ -945,6 +978,10 @@ const listsLoaded = loadLists();
     state.src[role] = 'you';
     renderFields();
   }
+  // Added on top of what was learned, so wait for that first (up to 8 s).
+  if (state.video && (q.get('guests') || q.get('tags'))) await Promise.race([state.learning, new Promise(r => setTimeout(r, 8000))]);
+  if (state.video && q.get('guests')) addTyped('guestName', q.get('guests'));
+  if (state.video && q.get('tags')) addTyped('topTags', q.get('tags'));
   if (q.get('auto') !== '1' || !state.video) return;
   await new Promise(r => setTimeout(r, 4000));   // let the channel-owner and monday lookups land first
   await pushToIconik(asset || undefined);

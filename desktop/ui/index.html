@@ -663,6 +663,7 @@ const fileKey = (f) => f.name + '|' + f.size;
 const pushedJob = (f) => JOBS.find(j => j.key === fileKey(f) && j.state !== 'error' && j.state !== 'cancelled');
 
 let pickFolder = '', ytMode = 'auto';
+let pGuests = '', pTags = '';     // typed on the push card; kept across repaints, cleared after a push
 function selectFile(f) {
   SEL = f;
   const r = f && ruleFor(f.name);
@@ -697,6 +698,11 @@ function paintMain() {
         </div>
         <span class="k ${ytMode === 'paste' ? '' : 'hidden'}">Link</span>
         <input type="text" id="pLink" class="${ytMode === 'paste' ? '' : 'hidden'}" placeholder="https://www.youtube.com/watch?v=…  (you can also add it later)">
+
+        <span class="k">External guests</span>
+        <input type="text" id="pGuests" value="${esc(pGuests)}" placeholder="Anyone who isn’t a JM host or guest. Commas between names">
+        <span class="k">Additional tags</span>
+        <input type="text" id="pTags" value="${esc(pTags)}" placeholder="Added to Top Tags. Commas between tags">
       </div>
       <button class="gold" id="pushBtn">Push to Iconik</button>
       ${done ? `<div class="already warn">Already pushed ${ago(done.created)}. Pushing again makes a second Iconik asset.</div>` : ''}
@@ -711,6 +717,8 @@ function paintMain() {
       saveCfg(); paintMain();
     };
     $$('[name=ym]').forEach(r => r.onchange = () => { ytMode = r.value; paintMain(); });
+    $('#pGuests').oninput = (e) => { pGuests = e.target.value; };
+    $('#pTags').oninput = (e) => { pTags = e.target.value; };
     $('#pushBtn').onclick = () => push();
     if (autoTimer) paintAuto();
   }
@@ -755,14 +763,23 @@ async function push(file = SEL) {
   const link = ytMode === 'paste' ? ($('#pLink') ? $('#pLink').value.trim() : '') : '';
   const job = {id: newId(), key: fileKey(file), path: file.path, name: file.name, size: file.size, seconds: file.seconds || 0, mtime: file.mtime,
     channel: fo.channel, series: [fo.series, fo.sub].filter(Boolean).join(' › '), collection: folderId(fo), youtube: info && info.youtube ? {id: info.youtube.id, title: info.youtube.title, handle: info.youtube.handle} : null,
-    ytMode, yt: link || null, state: 'uploading', phase: 'checking', sent: 0, created: Date.now()};
+    ytMode, yt: link || null, guests: listOf(pGuests), tags: listOf(pTags), state: 'uploading', phase: 'checking', sent: 0, created: Date.now()};
   JOBS.unshift(job);
+  pGuests = pTags = '';
   CFG.lastFolder = pickFolder; saveCfg();
   saveJobs();
   native('upload', {jobId: job.id, path: job.path, collection: job.collection});
   paintMain();
 }
 const job = (id) => JOBS.find(j => j.id === id);
+const listOf = (t) => [...new Set(String(t || '').split(/[,;\n]/).map(x => x.trim()).filter(Boolean))];
+// The Autofill link for a job: guests and extra tags ride along so they land before the push.
+function fillQuery(j, extra = {}) {
+  const q = new URLSearchParams({yt: j.yt, asset: j.assetUrl, ...extra});
+  if ((j.guests || []).length) q.set('guests', j.guests.join(', '));
+  if ((j.tags || []).length) q.set('tags', j.tags.join(', '));
+  return q;
+}
 
 handlers.upload = (e) => {
   const j = job(e.jobId); if (!j) return;
@@ -875,7 +892,7 @@ function checkCaptionWaits() { JOBS.filter(j => j.state === 'captions' && Date.n
 function fill(j, front) {
   if (!j.assetUrl || !j.yt) return;
   j.state = 'filling'; j.fillStarted = Date.now(); j.error = null;
-  const q = new URLSearchParams({yt: j.yt, asset: j.assetUrl, auto: '1'});
+  const q = fillQuery(j, {auto: '1'});
   if (CFG.nameInIconik !== false && (CFG.role === 'editor' || CFG.role === 'producer')) { q.set('me', CFG.name); q.set('role', CFG.role); }
   native('autofill', {jobId: j.id, url: AUTOFILL + '?' + q, title: 'Iconik Autofill · ' + j.name, front: !!front});
   saveJobs(); paintJobs(); updateBadge();
@@ -1000,8 +1017,8 @@ function paintJobs() {
       if (a === 'check') { j.waitSince = j.waitSince || Date.now(); pollYouTube(true); toast('Checking YouTube…'); }
       if (a === 'notyet') { j.state = 'waiting'; j.cands = null; j.waitSince = Date.now(); saveJobs(); paintJobs(); updateBadge(); }
       if (a === 'fillnow' || a === 'fill') fill(j, true);
-      if (a === 'viewfill') native('autofill', {jobId: j.id, url: AUTOFILL + '?' + new URLSearchParams({yt: j.yt, asset: j.assetUrl}), title: 'Iconik Autofill · ' + j.name, front: true}).then(() => { j.state = 'error'; j.failedAt = 'fill'; j.error = 'Opened Autofill to review. Press Push to Iconik there, or Fill metadata here.'; paintJobs(); });
-      if (a === 'openfill') { j.keepOpen = true; native('autofill', {jobId: j.id, url: AUTOFILL + '?' + new URLSearchParams({yt: j.yt, asset: j.assetUrl}), title: 'Iconik Autofill · ' + j.name, front: true}); }
+      if (a === 'viewfill') native('autofill', {jobId: j.id, url: AUTOFILL + '?' + fillQuery(j), title: 'Iconik Autofill · ' + j.name, front: true}).then(() => { j.state = 'error'; j.failedAt = 'fill'; j.error = 'Opened Autofill to review. Press Push to Iconik there, or Fill metadata here.'; paintJobs(); });
+      if (a === 'openfill') { j.keepOpen = true; native('autofill', {jobId: j.id, url: AUTOFILL + '?' + fillQuery(j), title: 'Iconik Autofill · ' + j.name, front: true}); }
       if (a === 'retry' && j.kind === 'fetch' && !j.path) { j.error = null; if (TOOLS && TOOLS.ytdlp) { j.state = 'dlqueued'; runDlQueue(); } else { j.state = 'fetching'; j.created = Date.now(); watchDownloads(); native('open', {url: studioUrl(j.ytVideo.id)}); } saveJobs(); paintJobs(); return; }
       if (a === 'retry') { Object.assign(j, {state: 'uploading', phase: 'checking', sent: 0, error: null, assetUrl: null, created: Date.now()}); native('upload', {jobId: j.id, path: j.path, collection: j.collection}); saveJobs(); paintMain(); }
       if (a === 'remove') { JOBS = JOBS.filter(x => x !== j); saveJobs(); paintMain(); updateBadge(); }

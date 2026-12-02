@@ -132,6 +132,7 @@ const FIELD_LABELS = {
   ytShorts: 'YouTube Shorts Link', facebook: 'Facebook Link', instagram: 'Instagram Link', twitter: 'Twitter Link',
   tiktok: 'TikTok Link', linkedin: 'LinkedIn Link',
   channel: 'Channel', owningCreator: 'Owning Creator', guestCreator: 'Guest Creator',
+  externalGuest: 'External Guest?', guestName: 'External Guest Name',
   series: 'Series', producer: 'Producer', editor: 'Editor',
   metaDone: 'All Metadata Updated?', thumbDone: 'Thumbnails Uploaded?',
 };
@@ -199,6 +200,21 @@ function toFieldValues(f, k, val, body) {
   }
   if (f.multi === false && vals.length > 1) vals = vals.slice(0, 1);
   return { field_values: vals.map((value) => ({ value })) };
+}
+
+// Adds any of `vals` a drop_down field doesn't offer yet to its options (label = value = the name). Returns the names added.
+async function addOptions(env, f, vals) {
+  const want = [...new Set((Array.isArray(vals) ? vals : [vals]).map((v) => String(v ?? '').trim()).filter(Boolean))];
+  const have = (f.options || []);
+  const missing = want.filter((v) => !have.some((o) => sq(o.label) === sq(v) || sq(o.value) === sq(v)));
+  if (!missing.length) return [];
+  const field = await ik(env, `/metadata/v1/fields/${encodeURIComponent(f.name)}/`);
+  const cur = field.options || [];
+  const add = missing.filter((v) => !cur.some((o) => sq(o.label) === sq(v) || sq(o.value) === sq(v))).map((v) => ({ label: v, value: v }));
+  const next = [...cur, ...add];
+  if (add.length) await ik(env, `/metadata/v1/fields/${encodeURIComponent(f.name)}/`, { method: 'PATCH', body: JSON.stringify({ options: next }) });
+  f.options = next;                 // the cached view now offers them too
+  return add.map((o) => o.label);
 }
 
 // Accepts an asset UUID or any Iconik link containing /asset/<uuid>.
@@ -393,6 +409,7 @@ async function learnPredict(env, b) {
   const shared = close.length >= 4 ? [...new Set(close.flatMap((x) => mine.filter((w) => x.r.w.includes(w) && idf(w) > 1)))].slice(0, 4) : [];
   const picks = {};
   for (const k of LEARN_FIELDS) {
+    if (k === 'TopTags' && vt === 'short') continue;     // Shorts' tags change video to video: the team picks them by hand
     const c = {}; let had = 0;
     for (const { r } of near) { const v = r.f[k]; if (!v) continue; had++; for (const x of v) c[x] = (c[x] || 0) + 1; }
     if (had < 3) continue;
@@ -407,7 +424,9 @@ async function learnPredict(env, b) {
     }
     if (vals.length) picks[k] = { values: vals.map(([v]) => v), agree: vals[0][1], of: had };
   }
-  return { channel: prof.channel, n: prof.n, kind: vt, matched: near.length, like: shared, picks };
+  const tc = {}; for (const r of prof.rows) for (const x of r.f.TopTags || []) tc[x] = (tc[x] || 0) + 1;
+  const tagPool = Object.entries(tc).sort((x, y) => y[1] - x[1]).slice(0, 400).map(([v]) => v);
+  return { channel: prof.channel, n: prof.n, kind: vt, matched: near.length, like: shared, picks, tagPool };
 }
 
 async function iconikCheck(env) {
@@ -416,7 +435,7 @@ async function iconikCheck(env) {
   const m = mapFields(view);
   return { ready: true, view: { id: view.id, name: view.name }, needsKey: !!env.PUSH_KEY,
     fields: Object.fromEntries(Object.entries(m).map(([k, f]) => [k, f ? { name: f.name, label: f.label, type: f.field_type, multi: !!f.multi, options: (f.options || []).length } : null])),
-    allFields: (view.view_fields || []).map((f) => ({ name: f.name, label: f.label, type: f.field_type, required: !!f.required, multi: !!f.multi, ...(/warning|creator|channel|series|producer|editor/i.test(f.label || '') ? { options: f.options || [] } : {}) })) };
+    allFields: (view.view_fields || []).map((f) => ({ name: f.name, label: f.label, type: f.field_type, required: !!f.required, multi: !!f.multi, ...(/warning|creator|guest|channel|series|producer|editor/i.test(f.label || '') ? { options: f.options || [] } : {}) })) };
 }
 
 async function iconikPush(env, body) {
@@ -433,6 +452,9 @@ async function iconikPush(env, body) {
   // Poster first, so "Thumbnails Uploaded?" is only switched on when it really landed.
   let poster = null, posterError = null;
   if (body.thumbnail && !body.dryRun) { try { poster = await uploadPoster(env, assetId, body.thumbnail); } catch (e) { posterError = String(e && e.message || e); } }
+  // External guests come and go: a name Iconik's dropdown doesn't have yet gets added to it, so the push can use it.
+  let addedGuests = [], guestAddError = null;
+  if (m.guestName && !body.dryRun) { try { addedGuests = await addOptions(env, m.guestName, (body.values || {}).guestName); } catch (e) { guestAddError = String(e && e.message || e); } }
   const metadata_values = {}, written = [], skipped = [];
   for (const [k, f] of Object.entries(m)) {
     if (TOGGLES.has(k)) continue;
@@ -454,7 +476,7 @@ async function iconikPush(env, body) {
   if (tw && poster) { metadata_values[tw.name] = { field_values: [] }; cleared.push(tw.label); }
   if (!body.dryRun) await ik(env, `/metadata/v1/assets/${assetId}/views/${view.id}/`, { method: 'PUT', body: JSON.stringify({ metadata_values }) });
   return [{ ok: true, dryRun: !!body.dryRun, asset: { id: assetId, title: asset.title, url: `https://app.iconik.io/asset/${assetId}` }, written, skipped,
-    missingRequired: missingReq, cleared, poster: poster ? 'uploaded' : posterError ? 'failed: ' + posterError : 'not sent', ...(body.dryRun ? { payload: { metadata_values } } : {}) }, 200];
+    missingRequired: missingReq, cleared, addedGuests, ...(guestAddError ? { guestAddError } : {}), poster: poster ? 'uploaded' : posterError ? 'failed: ' + posterError : 'not sent', ...(body.dryRun ? { payload: { metadata_values } } : {}) }, 200];
 }
 
 // ───────────────────────── YouTube captions (our own channels) ─────────────────────────
