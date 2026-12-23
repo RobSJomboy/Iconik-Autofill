@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Studio Transfer</title><link rel="icon" href="icon.png">
+<style>
+@font-face{font-family:Bebas;src:url(BebasNeue-Regular.ttf)}
+body{margin:0;background:#0a1427;color:#eef2fa;font:16px/1.55 "Segoe UI",system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:56px 22px 80px}
+h1,h2{font-family:Bebas,Impact,sans-serif;font-weight:400;line-height:1;margin:0}
+h1{font-size:64px;color:#d6b24c}h2{font-size:30px;margin:40px 0 12px}
+p,li{color:#b9c6df}li{margin:0 0 10px}b{color:#eef2fa}
+.cmd{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
+code{font:14px Consolas,ui-monospace,monospace;color:#f0cf6a;overflow-wrap:anywhere}
+.cmd code{flex:1 1 380px;background:#0c1830;border:1px solid #22375e;border-radius:8px;padding:13px}
+button{font:600 15px "Segoe UI",system-ui,sans-serif;background:#d6b24c;color:#101010;border:0;border-radius:8px;padding:12px 20px;cursor:pointer}
+button:hover{background:#f0cf6a}:focus-visible{outline:2px solid #fff;outline-offset:2px}
+</style></head><body><main>
+<h1>Studio Transfer</h1>
+<p>For the studio PCs. Sends OBS recordings and RØDECaster Pro II audio straight to a show's Raw Footage folder in Iconik.</p>
+<h2>Install on a Windows PC</h2>
+<ol><li>Open the Start menu, type <b>PowerShell</b> and open it.</li><li>Paste this and press Enter. The app opens when it's done.</li></ol>
+<div class="cmd"><code id="c">irm https://robsjomboy.github.io/Iconik-Autofill/studio/install.ps1 | iex</code><button id="b">Copy</button></div>
+<ol start="3"><li>Enter the team key, the same one Push to Iconik uses.</li><li>Check the OBS folder on the left, then star this studio's raw folders on the right.</li></ol>
+<h2>Stream Deck button</h2>
+<p>In Companion, add a <b>Generic HTTP</b> connection, then a button with a <b>GET</b> action to <code>http://127.0.0.1:8790/show</code>. The other buttons are listed in the app under Settings.</p>
+<p>Version 1.0.0 for 64-bit Windows</p>
+</main><script>document.getElementById('b').onclick=async(e)=>{await navigator.clipboard.writeText(document.getElementById('c').textContent);e.target.textContent='Copied';setTimeout(()=>e.target.textContent='Copy',1600)}</script></body></html>
