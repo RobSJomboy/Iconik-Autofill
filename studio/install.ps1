@@ -4,9 +4,10 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $base = 'https://robsjomboy.github.io/Iconik-Autofill/studio'
-$version = '1.0.0'
-$parts = 3
-$sha256 = '3dbd5377b974ae1939b9769263288719233a0dbcea01adfb9926bc654b821d6b'
+$latest = Invoke-RestMethod -UseBasicParsing -Uri "$base/version.json"
+$version = $latest.version
+$parts = $latest.parts
+$sha256 = $latest.sha256
 $dir = Join-Path $env:TEMP ('studio-transfer-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $dir | Out-Null
 $setup = Join-Path $dir "Studio-Transfer-Setup-$version.exe"

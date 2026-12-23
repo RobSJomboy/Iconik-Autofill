@@ -149,6 +149,18 @@ async function ik(env, path, init = {}) {
   return body;
 }
 
+async function iconikDownload(env, asset) {
+  if (!/^[0-9a-f-]{36}$/i.test(asset || '')) throw new Error('asset id needed');
+  const formats = await ik(env, `/files/v1/assets/${asset}/formats/`);
+  const orig = (formats.objects || []).find((f) => f.name === 'ORIGINAL');
+  const files = (await ik(env, `/files/v1/assets/${asset}/files/?per_page=100`)).objects || [];
+  const pick = files.filter((f) => f.status === 'CLOSED' && (!orig || f.format_id === orig.id))
+    .sort((a, b) => (b.size || 0) - (a.size || 0))[0];
+  if (!pick) throw new Error(`no closed ORIGINAL file on asset (${files.length} files)`);
+  const dl = await ik(env, `/files/v1/assets/${asset}/files/${pick.id}/download_url/`);
+  return { name: pick.original_name || pick.name, size: pick.size, url: dl.uri || dl.url };
+}
+
 let viewCache = null;
 async function getView(env) {
   if (viewCache && Date.now() - viewCache.at < 10 * 60 * 1000) return viewCache.view;
@@ -943,9 +955,24 @@ async function appSubfolders(env, ids) {
   return { kids: out };
 }
 
+// A named folder inside another one, for Studio Transfer. A folder with that name already there is reused, so sending
+// a second batch under the same name adds to it. POST /app/folder { parent, title } → { id, title, existed }
+async function appMakeFolder(env, b) {
+  const parent = assetIdFrom(b.parent), title = String(b.title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!parent || !title) throw new Error('parent folder and title are required');
+  const had = (await collectionKids(env, parent)).find((k) => String(k.title).trim().toLowerCase() === title.toLowerCase());
+  if (had) return { id: had.id, title: had.title, existed: true };
+  const c = await ik(env, '/assets/v1/collections/?apply_default_acls=true&apply_collection_acls=true', { method: 'POST', body: JSON.stringify({ title, parent_id: parent }) });
+  if (!c.id) throw new Error('Iconik did not return the new folder');
+  await env.YT_AUTH.delete('kids:' + parent);
+  return { id: c.id, title: c.title || title, existed: false };
+}
+
 async function appRoute(env, url, request) {
   const p = url.pathname, body = request.method === 'POST' ? await request.json().catch(() => ({})) : {};
   if (p === '/app/key') return { ok: true };
+  // Studio Transfer 1.0.0 can't check for updates itself, but it shows this message where its folder list goes.
+  if (p === '/app/folders' && request.headers.get('User-Agent') === 'StudioTransfer/1.0') throw new Error('Studio Transfer has an update. Open the Jomboy Tools Rack on this PC, click Install on the Studio Transfer card, and run the line it shows.');
   if (p === '/app/folders') return { channelsFolder: CHANNELS_FOLDER, channels: await appFolders(env, url.searchParams.get('fresh') === '1') };
   if (p === '/app/people') {
     const c = await iconikCheck(env);
@@ -972,6 +999,7 @@ async function appRoute(env, url, request) {
   }
   if (p === '/app/linked') return await appLinked(env, body);
   if (p === '/app/copies') return await appCopies(env, body);
+  if (p === '/app/folder' && request.method === 'POST') return await appMakeFolder(env, body);
   if (p === '/app/subfolders') return await appSubfolders(env, String(url.searchParams.get('ids') || '').split(',').filter(Boolean));
   if (p === '/app/missing') return await appMissing(env, url.searchParams.get('channel') || '', url.searchParams.get('yt') || '', url.searchParams.get('limit'), url.searchParams.get('source'));
   if (p === '/app/youtube/recent') return await ytRecent(env, url.searchParams.get('channel'));
@@ -1034,6 +1062,10 @@ export default {
           if (env.PUSH_KEY && request.headers.get('X-Push-Key') !== env.PUSH_KEY) return json({ error: 'Push key missing or wrong.', needsKey: true }, 401);
           const b = await request.json();
           const r = json(url.pathname.endsWith('start') ? await uploadStart(env, b) : await uploadFinish(env, b)); r.headers.set('Cache-Control', 'no-store'); return r;
+        }
+        if (url.pathname === '/iconik/download') {          // signed link to an asset's ORIGINAL file (PUSH TO TUBI catch-up)
+          if (env.PUSH_KEY && request.headers.get('X-Push-Key') !== env.PUSH_KEY) return json({ error: 'Push key missing or wrong.', needsKey: true }, 401);
+          const r = json(await iconikDownload(env, url.searchParams.get('asset'))); r.headers.set('Cache-Control', 'no-store'); return r;
         }
         if (url.pathname === '/iconik/push' && request.method === 'POST') {
           if (env.PUSH_KEY && request.headers.get('X-Push-Key') !== env.PUSH_KEY) return json({ error: 'Push key missing or wrong.', needsKey: true }, 401);
